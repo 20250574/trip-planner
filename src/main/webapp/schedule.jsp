@@ -471,6 +471,30 @@
             border-radius: 14px;
             padding: 14px;
         }
+        .weather-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            background: #ffffff;
+            border: 1px solid #dbeafe;
+            border-radius: 12px;
+            padding: 10px 12px;
+            margin-bottom: 12px;
+            font-size: 13px;
+        }
+        .weather-place {
+            font-weight: 700;
+            color: #1e3a8a;
+        }
+        .weather-info {
+            color: #374151;
+            font-weight: 600;
+        }
+        .weather-muted {
+            color: #6b7280;
+            font-weight: 400;
+        }
         .day-date-heading {
             font-size: 13px;
             font-weight: 700;
@@ -695,7 +719,9 @@
                 <div class="trip-main-trigger js-toggle-detail"
                      data-id="<%= item.getScheduleId() %>"
                      data-start="<%= startStr %>"
-                     data-days="<%= totalDays %>">
+                     data-days="<%= totalDays %>"
+                     data-title="<%= safeTitle %>"
+                     data-memo="<%= safeMemoAttr %>">
                     <div class="trip-title-row">
                         <span class="trip-name"><%= item.getTripTitle() %></span>
                         <% if (!ddayText.isEmpty()) { %>
@@ -728,6 +754,10 @@
             <div class="day-detail-panel" id="detailPanel-<%= item.getScheduleId() %>">
                 <div class="day-tabs-bar" id="dayTabs-<%= item.getScheduleId() %>"></div>
                 <div class="day-box">
+                    <div class="weather-banner" id="weatherBanner-<%= item.getScheduleId() %>">
+                        <span class="weather-place">현지 날씨</span>
+                        <span class="weather-info weather-muted">탭을 열면 날씨를 불러옵니다.</span>
+                    </div>
                     <div class="day-date-heading" id="dayHeading-<%= item.getScheduleId() %>"></div>
                     <textarea class="textarea" id="dayNoteInput-<%= item.getScheduleId() %>" placeholder="이 날의 방문 장소, 맛집, 동선 메모를 적어 보세요"></textarea>
                     <div class="day-save-row">
@@ -1122,7 +1152,9 @@
             editMemoHidden.value = buildMemo(dest, editStartInput.value, editEndInput.value, editCompanion, detail);
         });
 
+        // 여행 상세 / 일차별 탭 + 외부 날씨 API 연동
         var activeDayBySchedule = {};
+        var loadedWeatherBySchedule = {};
 
         function addDaysStr(isoDateStr, offsetDays) {
             if (!isoDateStr) return "";
@@ -1140,7 +1172,94 @@
             return "tripPlanner_dayNote_" + scheduleId + "_day" + dayNum;
         }
 
-        function selectDayTab(scheduleId, startStr, totalDays, dayNum) {
+        function extractDestination(rawMemo, tripTitle) {
+            if (rawMemo) {
+                var tokens = rawMemo.split(" · ");
+                for (var i = 0; i < tokens.length; i++) {
+                    var t = tokens[i].trim();
+                    if (t.indexOf("장소: ") === 0) {
+                        var place = t.substring(4).trim();
+                        if (place) return place;
+                    }
+                }
+            }
+            if (tripTitle) {
+                var cleaned = tripTitle.replace(/여행|일정|투어|글램핑|캠핑/g, "").trim();
+                if (cleaned) return cleaned;
+            }
+            return "";
+        }
+
+        function describeWeatherCode(code) {
+            if (code === 0) return "맑음 ☀️";
+            if (code === 1 || code === 2) return "대체로 맑음/구름 조금 🌤️";
+            if (code === 3) return "흐림 ☁️";
+            if (code === 45 || code === 48) return "안개 🌫️";
+            if (code >= 51 && code <= 67) return "비 🌧️";
+            if (code >= 71 && code <= 77) return "눈 ❄️";
+            if (code >= 80 && code <= 82) return "소나기 🌦️";
+            if (code >= 95) return "천둥번개 ⛈️";
+            return "날씨 정보 확인됨";
+        }
+
+        function loadTripWeather(scheduleId, rawMemo, tripTitle) {
+            var bannerEl = document.getElementById("weatherBanner-" + scheduleId);
+            if (!bannerEl) return;
+
+            var dest = extractDestination(rawMemo, tripTitle);
+            if (!dest) {
+                bannerEl.innerHTML = '<span class="weather-place">현지 날씨</span>'
+                    + '<span class="weather-info weather-muted">여행지(장소) 정보가 없어 조회할 수 없어요.</span>';
+                return;
+            }
+
+            if (loadedWeatherBySchedule[scheduleId]) {
+                bannerEl.innerHTML = loadedWeatherBySchedule[scheduleId];
+                return;
+            }
+
+            bannerEl.innerHTML = '<span class="weather-place">' + dest + ' 날씨</span>'
+                + '<span class="weather-info weather-muted">외부 API에서 날씨 조회 중...</span>';
+
+            var geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name="
+                + encodeURIComponent(dest) + "&count=1&language=ko&format=json";
+
+            fetch(geoUrl)
+                .then(function (res) {
+                    if (!res.ok) throw new Error("Geocoding request failed");
+                    return res.json();
+                })
+                .then(function (geoData) {
+                    if (!geoData.results || geoData.results.length === 0) {
+                        throw new Error("Location not found");
+                    }
+                    var placeObj = geoData.results[0];
+                    var forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude="
+                        + encodeURIComponent(placeObj.latitude)
+                        + "&longitude=" + encodeURIComponent(placeObj.longitude)
+                        + "&current=temperature_2m,weather_code&timezone=auto";
+
+                    return fetch(forecastUrl).then(function (wRes) {
+                        if (!wRes.ok) throw new Error("Forecast request failed");
+                        return wRes.json();
+                    });
+                })
+                .then(function (weatherData) {
+                    var current = weatherData.current || {};
+                    var temp = (typeof current.temperature_2m === "number") ? current.temperature_2m.toFixed(1) + "°C" : "-";
+                    var desc = describeWeatherCode(current.weather_code);
+                    var html = '<span class="weather-place">' + dest + ' 현재 날씨</span>'
+                        + '<span class="weather-info">' + desc + ' · ' + temp + '</span>';
+                    loadedWeatherBySchedule[scheduleId] = html;
+                    bannerEl.innerHTML = html;
+                })
+                .catch(function () {
+                    bannerEl.innerHTML = '<span class="weather-place">' + dest + ' 날씨</span>'
+                        + '<span class="weather-info weather-muted">날씨 정보를 불러오지 못했어요.</span>';
+                });
+        }
+
+        function selectDayTab(scheduleId, startStr, dayNum) {
             activeDayBySchedule[scheduleId] = dayNum;
             var tabsContainer = document.getElementById("dayTabs-" + scheduleId);
             var headingEl = document.getElementById("dayHeading-" + scheduleId);
@@ -1181,7 +1300,7 @@
                 btn.textContent = d + "일차";
                 (function (dayIndex) {
                     btn.addEventListener("click", function () {
-                        selectDayTab(scheduleId, startStr, count, dayIndex);
+                        selectDayTab(scheduleId, startStr, dayIndex);
                     });
                 })(d);
                 tabsContainer.appendChild(btn);
@@ -1189,7 +1308,7 @@
 
             var currentDay = activeDayBySchedule[scheduleId] || 1;
             if (currentDay > count) currentDay = 1;
-            selectDayTab(scheduleId, startStr, count, currentDay);
+            selectDayTab(scheduleId, startStr, currentDay);
         }
 
         var detailTriggers = document.querySelectorAll(".js-toggle-detail");
@@ -1198,6 +1317,8 @@
                 var id = this.getAttribute("data-id");
                 var startVal = this.getAttribute("data-start") || "";
                 var daysVal = Number(this.getAttribute("data-days") || "1");
+                var titleVal = this.getAttribute("data-title") || "";
+                var memoVal = this.getAttribute("data-memo") || "";
                 var panel = document.getElementById("detailPanel-" + id);
                 if (!panel) return;
 
@@ -1205,6 +1326,7 @@
                 panel.classList.toggle("open", willOpen);
                 if (willOpen) {
                     renderDayTabs(id, startVal, daysVal);
+                    loadTripWeather(id, memoVal, titleVal);
                 }
             });
         }
